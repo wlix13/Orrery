@@ -51,6 +51,9 @@ func Open(path string) (*Store, error) {
 var migrations = []string{
 	schema,
 	"ALTER TABLE nodes ADD COLUMN retired INTEGER NOT NULL DEFAULT 0",
+	"ALTER TABLE nodes ADD COLUMN retired_at INTEGER NOT NULL DEFAULT 0",
+	// Backfill legacy retired rows with upgrade time so they get full grace window, not deletion on first sweep.
+	"UPDATE nodes SET retired_at = strftime('%s','now') WHERE retired = 1 AND retired_at = 0",
 }
 
 func migrate(db *sql.DB) error {
@@ -190,11 +193,12 @@ func (s *Store) RegisterNodes(ctx context.Context, nodes []Node) error {
 		keys = append(keys, n.Key)
 
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO nodes (node_key, fleet, id, region, type, hostname, collect, retired)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+			INSERT INTO nodes (node_key, fleet, id, region, type, hostname, collect, retired, retired_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
 			ON CONFLICT(node_key) DO UPDATE SET
 			  fleet=excluded.fleet, id=excluded.id, region=excluded.region,
-			  type=excluded.type, hostname=excluded.hostname, collect=excluded.collect, retired=0`,
+			  type=excluded.type, hostname=excluded.hostname, collect=excluded.collect,
+			  retired=0, retired_at=0`,
 			n.Key, n.Fleet, n.ID, n.Region, n.Type, n.Hostname, n.Collect); err != nil {
 			return err
 		}
@@ -207,7 +211,11 @@ func (s *Store) RegisterNodes(ctx context.Context, nodes []Node) error {
 		args[i] = k
 	}
 
-	if _, err := tx.ExecContext(ctx, "UPDATE nodes SET retired=1 WHERE node_key NOT IN ("+placeholders+")", args...); err != nil {
+	// Already-retired rows keep original stamp: window runs from first retirement, not latest reload.
+	retireArgs := append([]any{time.Now().Unix()}, args...)
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE nodes SET retired=1, retired_at=? WHERE node_key NOT IN ("+placeholders+") AND retired=0",
+		retireArgs...); err != nil {
 		return err
 	}
 

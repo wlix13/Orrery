@@ -8,6 +8,8 @@
 // collections are done as an ORDERED sequence of best-effort operations
 // rather than one atomic transaction. Each write step documents the
 // crash-consistency trade-off it accepts.
+//
+// Named migrations recorded in schema_migrations run once on Open (see migrate).
 package mongo
 
 import (
@@ -36,6 +38,7 @@ type Store struct {
 	onlineUserMinute *mongo.Collection
 	onlineUserHour   *mongo.Collection
 	onlineCurrent    *mongo.Collection
+	schemaMigrations *mongo.Collection
 }
 
 var _ store.Store = (*Store)(nil)
@@ -70,6 +73,7 @@ func Open(ctx context.Context, uri string) (*Store, error) {
 		onlineUserMinute: db.Collection("online_user_minute"),
 		onlineUserHour:   db.Collection("online_user_hour"),
 		onlineCurrent:    db.Collection("online_current"),
+		schemaMigrations: db.Collection("schema_migrations"),
 	}
 
 	if err := s.ensureIndexes(ctx); err != nil {
@@ -77,7 +81,90 @@ func Open(ctx context.Context, uri string) (*Store, error) {
 		return nil, fmt.Errorf("ensure indexes: %w", err)
 	}
 
+	if err := s.migrate(ctx); err != nil {
+		_ = client.Disconnect(context.Background())
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+
 	return s, nil
+}
+
+// migration is named, ordered schema/data change recorded in
+// schema_migrations once applied. Runs must stay idempotent: concurrent
+// starters can both execute before either records, duplicate record insert
+// then ignored.
+type migration struct {
+	run  func(ctx context.Context, db *mongo.Database) error
+	name string
+}
+
+// migrations is schema history, applied by Open in order past recorded
+// names. Append only, never edit shipped entries.
+var migrations = []migration{
+	{
+		// Legacy retired rows carry no retired_at: stamp upgrade time for full grace window, not deletion on first sweep.
+		name: "retired_at_backfill",
+		run: func(ctx context.Context, db *mongo.Database) error {
+			_, err := db.Collection("nodes").UpdateMany(ctx,
+				bson.D{{Key: "retired", Value: true}, {Key: "retired_at", Value: bson.D{{Key: "$exists", Value: false}}}},
+				bson.D{{Key: "$set", Value: bson.D{{Key: "retired_at", Value: time.Now().Unix()}}}})
+
+			return err
+		},
+	},
+}
+
+// migrate applies pending migrations in order and records each in schema_migrations, so backfills run once instead of every Open.
+func (s *Store) migrate(ctx context.Context) error {
+	cur, err := s.schemaMigrations.Find(ctx, bson.D{},
+		options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return err
+	}
+
+	applied := map[string]bool{}
+
+	for cur.Next(ctx) {
+		var doc struct {
+			Key string `bson:"_id"`
+		}
+
+		if err := cur.Decode(&doc); err != nil {
+			_ = cur.Close(ctx)
+			return err
+		}
+
+		applied[doc.Key] = true
+	}
+
+	if err := cur.Err(); err != nil {
+		_ = cur.Close(ctx)
+		return err
+	}
+
+	if err := cur.Close(ctx); err != nil {
+		return err
+	}
+
+	for _, m := range migrations {
+		if applied[m.name] {
+			continue
+		}
+
+		if err := m.run(ctx, s.db); err != nil {
+			return fmt.Errorf("migration %s: %w", m.name, err)
+		}
+
+		// Duplicate key: concurrent starter recorded first, run above stayed idempotent, nothing lost.
+		if _, err := s.schemaMigrations.InsertOne(ctx, bson.D{
+			{Key: "_id", Value: m.name},
+			{Key: "applied_at", Value: time.Now().Unix()},
+		}); err != nil && !mongo.IsDuplicateKeyError(err) {
+			return fmt.Errorf("record migration %s: %w", m.name, err)
+		}
+	}
+
+	return nil
 }
 
 func dbNameFromURI(uri string) string {
@@ -181,6 +268,7 @@ type nodeDoc struct {
 	AllocBytes   int64  `bson:"alloc_bytes"`
 	SysBytes     int64  `bson:"sys_bytes"`
 	NumGC        int64  `bson:"num_gc"`
+	RetiredAt    int64  `bson:"retired_at"`
 	Retired      bool   `bson:"retired"`
 }
 
@@ -207,8 +295,9 @@ type onlineCurrentDoc struct {
 	LastSeen int64  `bson:"last_seen"`
 }
 
-// RegisterNodes reconciles the nodes collection with the configured set.
-// Listed nodes upsert, every other row flips to retired, online snapshots stay only for nodes polled at collect: full.
+// RegisterNodes reconciles nodes collection with configured set.
+// Listed nodes upsert, every other row flips to retired with retirement
+// timestamp, online snapshots stay only for nodes polled at collect: full.
 func (s *Store) RegisterNodes(ctx context.Context, nodes []store.Node) error {
 	keys := make([]string, 0, len(nodes))
 	full := make([]string, 0, len(nodes))
@@ -224,7 +313,7 @@ func (s *Store) RegisterNodes(ctx context.Context, nodes []store.Node) error {
 		set := bson.D{
 			{Key: "fleet", Value: n.Fleet}, {Key: "id", Value: n.ID}, {Key: "region", Value: n.Region},
 			{Key: "type", Value: n.Type}, {Key: "hostname", Value: n.Hostname}, {Key: "collect", Value: n.Collect},
-			{Key: "retired", Value: false},
+			{Key: "retired", Value: false}, {Key: "retired_at", Value: 0},
 		}
 		models = append(models, mongo.NewUpdateOneModel().
 			SetFilter(bson.D{{Key: "_id", Value: n.Key}}).
@@ -243,9 +332,10 @@ func (s *Store) RegisterNodes(ctx context.Context, nodes []store.Node) error {
 		}
 	}
 
+	// Already-retired rows keep original stamp: window runs from first retirement, not latest reload.
 	if _, err := s.nodes.UpdateMany(ctx,
-		bson.D{{Key: "_id", Value: bson.D{{Key: "$nin", Value: keys}}}},
-		bson.D{{Key: "$set", Value: bson.D{{Key: "retired", Value: true}}}}); err != nil {
+		bson.D{{Key: "_id", Value: bson.D{{Key: "$nin", Value: keys}}}, {Key: "retired", Value: bson.D{{Key: "$ne", Value: true}}}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "retired", Value: true}, {Key: "retired_at", Value: time.Now().Unix()}}}}); err != nil {
 		return fmt.Errorf("retire nodes: %w", err)
 	}
 

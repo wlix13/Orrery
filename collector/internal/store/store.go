@@ -58,8 +58,9 @@ func (s Scope) Permits(fleet string) bool {
 // Store is the full storage contract: ingest (poller), queries (API),
 // and lifecycle (main).
 type Store interface {
-	// RegisterNodes reconciles the node registry with the configured set.
-	// Listed nodes upsert, unlisted rows stay but flip to retired, history kept readable.
+	// RegisterNodes reconciles node registry with configured set.
+	// Listed nodes upsert, unlisted rows flip to retired with retirement
+	// timestamp, history kept readable until Retention removes them.
 	// Online snapshots survive only on nodes polled at collect: full.
 	RegisterNodes(ctx context.Context, nodes []Node) error
 	// LastCounters loads the delta base for a node (once per poller start).
