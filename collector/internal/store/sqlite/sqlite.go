@@ -8,7 +8,9 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -438,8 +440,8 @@ const (
 	sweepSpanHour   = 86400 // a day of hour buckets
 )
 
-// Retention deletes buckets older than the configured windows.
-func (s *Store) Retention(ctx context.Context, minute, hour time.Duration) error {
+// Retention deletes buckets older than configured windows and nodes retired past retired window, with all their data.
+func (s *Store) Retention(ctx context.Context, minute, hour, retiredWindow time.Duration) error {
 	now := time.Now().Unix()
 	for _, t := range []struct {
 		table  string
@@ -459,7 +461,123 @@ func (s *Store) Retention(ctx context.Context, minute, hour time.Duration) error
 		}
 	}
 
+	// Self-heal retirement stamps: rows retired without one get grace from
+	// now instead of skip forever, mirroring mongo sweep.
+	if err := s.acquireWrite(ctx); err != nil {
+		return err
+	}
+
+	_, err := s.db.ExecContext(ctx, "UPDATE nodes SET retired_at=? WHERE retired=1 AND retired_at=0", now)
+	s.releaseWrite()
+
+	if err != nil {
+		return fmt.Errorf("retention nodes: %w", err)
+	}
+
+	// Node cleanup: retired past window. retired_at>0 guard skips rows self-heal missed until next sweep.
+	cutoff := now - int64(retiredWindow.Seconds())
+
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT node_key FROM nodes WHERE retired=1 AND retired_at>0 AND retired_at<=?", cutoff)
+	if err != nil {
+		return fmt.Errorf("retention nodes: %w", err)
+	}
+
+	var keys []string
+
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return fmt.Errorf("retention nodes: %w", err)
+		}
+
+		keys = append(keys, k)
+	}
+
+	rows.Close()
+
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("retention nodes: %w", err)
+	}
+
+	for _, k := range keys {
+		if _, err := s.deleteNode(ctx, k, cutoff); err != nil {
+			return fmt.Errorf("retention node %s: %w", k, err)
+		}
+	}
+
 	return nil
+}
+
+// nodeDataTables lists every table holding per-node data, for DeleteNode.
+var nodeDataTables = []string{
+	"counters_last",
+	"traffic_minute",
+	"traffic_hour",
+	"online_user_minute",
+	"online_user_hour",
+	"online_current",
+}
+
+// deleteNode removes retired node row and all its data when retirement stamp
+// sits at or before cutoff. Active, unknown or post-cutoff key is no-op:
+// guard runs inside same transaction as deletes.
+func (s *Store) deleteNode(ctx context.Context, nodeKey string, cutoff int64) (bool, error) {
+	if err := s.acquireWrite(ctx); err != nil {
+		return false, err
+	}
+
+	defer s.releaseWrite()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("delete node %s: begin tx: %w", nodeKey, err)
+	}
+
+	defer tx.Rollback()
+
+	// Guard inside same transaction as deletes: node re-listed or re-retired
+	// since sweep selection keeps row and history, unknown key is no-op.
+	var (
+		retired   int
+		retiredAt int64
+	)
+
+	err = tx.QueryRowContext(ctx, "SELECT retired, retired_at FROM nodes WHERE node_key=?", nodeKey).Scan(&retired, &retiredAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("delete node %s: %w", nodeKey, err)
+	}
+
+	if retired == 0 || retiredAt > cutoff {
+		return false, nil
+	}
+
+	for _, table := range nodeDataTables {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE node_key=?", nodeKey); err != nil {
+			return false, fmt.Errorf("delete node %s from %s: %w", nodeKey, table, err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM nodes WHERE node_key=?", nodeKey); err != nil {
+		return false, fmt.Errorf("delete node %s: %w", nodeKey, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("delete node %s: commit: %w", nodeKey, err)
+	}
+
+	return true, nil
+}
+
+// DeleteNode removes retired node row and all its data regardless of stamp,
+// for direct purge calls. Active or unknown key is no-op.
+func (s *Store) DeleteNode(ctx context.Context, nodeKey string) (bool, error) {
+	return s.deleteNode(ctx, nodeKey, math.MaxInt64)
 }
 
 // sweepChunk deletes up to span seconds of the oldest expired buckets and

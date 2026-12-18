@@ -71,8 +71,15 @@ type Store interface {
 	// MarkNodeError records a failed poll without touching traffic data.
 	// msg is a label, never error text: API clients are served it verbatim.
 	MarkNodeError(ctx context.Context, nodeKey, msg string, ts time.Time) error
-	// Retention deletes buckets older than the configured windows.
-	Retention(ctx context.Context, minute, hour time.Duration) error
+	// Retention deletes buckets older than configured windows and nodes
+	// retired longer than retired window, with all their data.
+	// Retired window <= 0 removes every retired node on next sweep.
+	Retention(ctx context.Context, minute, hour, retiredWindow time.Duration) error
+	// DeleteNode removes retired node row and all its data (counters, traffic
+	// buckets, online presence) for direct purge calls, any retirement stamp.
+	// Active or unknown key is no-op. Bool reports whether deletion happened:
+	// guard re-check inside delete skips node re-listed meanwhile.
+	DeleteNode(ctx context.Context, nodeKey string) (bool, error)
 
 	// NodeStatuses returns every registered node with its health snapshot,
 	// ordered by (fleet, id).
@@ -124,7 +131,7 @@ type NodeStatus struct {
 	AllocBytes   int64
 	SysBytes     int64
 	NumGC        int64
-	Retired      bool // dropped from config, history kept
+	Retired      bool // dropped from config, deleted once retired window elapses
 }
 
 // Delta is one parsed counter increment.
