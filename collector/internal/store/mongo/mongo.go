@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -39,6 +40,7 @@ type Store struct {
 	onlineUserHour   *mongo.Collection
 	onlineCurrent    *mongo.Collection
 	schemaMigrations *mongo.Collection
+	registryMu       sync.Mutex
 }
 
 var _ store.Store = (*Store)(nil)
@@ -299,6 +301,9 @@ type onlineCurrentDoc struct {
 // Listed nodes upsert, every other row flips to retired with retirement
 // timestamp, online snapshots stay only for nodes polled at collect: full.
 func (s *Store) RegisterNodes(ctx context.Context, nodes []store.Node) error {
+	s.registryMu.Lock()
+	defer s.registryMu.Unlock()
+
 	keys := make([]string, 0, len(nodes))
 	full := make([]string, 0, len(nodes))
 	models := make([]mongo.WriteModel, 0, len(nodes))
@@ -384,8 +389,8 @@ func (s *Store) MarkNodeError(ctx context.Context, nodeKey, msg string, ts time.
 	return err
 }
 
-// Retention deletes buckets older than the configured windows.
-func (s *Store) Retention(ctx context.Context, minute, hour time.Duration) error {
+// Retention deletes buckets older than configured windows and nodes retired past retired window, with all their data.
+func (s *Store) Retention(ctx context.Context, minute, hour, retired time.Duration) error {
 	now := time.Now().Unix()
 
 	windows := []struct {
@@ -403,6 +408,106 @@ func (s *Store) Retention(ctx context.Context, minute, hour time.Duration) error
 		if _, err := w.coll.DeleteMany(ctx, filter); err != nil {
 			return fmt.Errorf("retention %s: %w", w.coll.Name(), err)
 		}
+	}
+
+	// Self-heal retirement stamps: rows retired without one (rollback binary
+	// writes) get grace from now instead of skip forever.
+	if _, err := s.nodes.UpdateMany(ctx,
+		bson.D{{Key: "retired", Value: true}, {Key: "$or", Value: bson.A{
+			bson.D{{Key: "retired_at", Value: bson.D{{Key: "$exists", Value: false}}}},
+			bson.D{{Key: "retired_at", Value: 0}},
+		}}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "retired_at", Value: now}}}}); err != nil {
+		return fmt.Errorf("retention nodes: %w", err)
+	}
+
+	// Node cleanup: retired past window. retired_at>0 guard skips rows self-heal missed until next sweep.
+	cutoff := now - int64(retired.Seconds())
+
+	cur, err := s.nodes.Find(ctx,
+		bson.D{{Key: "retired", Value: true}, {Key: "retired_at", Value: bson.D{{Key: "$gt", Value: 0}, {Key: "$lte", Value: cutoff}}}},
+		options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return fmt.Errorf("retention nodes: %w", err)
+	}
+
+	var keys []string
+
+	for cur.Next(ctx) {
+		var doc struct {
+			Key string `bson:"_id"`
+		}
+
+		if err := cur.Decode(&doc); err != nil {
+			_ = cur.Close(ctx)
+			return fmt.Errorf("retention nodes: %w", err)
+		}
+
+		keys = append(keys, doc.Key)
+	}
+
+	if err := cur.Err(); err != nil {
+		_ = cur.Close(ctx)
+		return fmt.Errorf("retention nodes: %w", err)
+	}
+
+	if err := cur.Close(ctx); err != nil {
+		return fmt.Errorf("retention nodes: %w", err)
+	}
+
+	for _, k := range keys {
+		if err := s.DeleteNode(ctx, k); err != nil {
+			return fmt.Errorf("retention node %s: %w", k, err)
+		}
+	}
+
+	return nil
+}
+
+// DeleteNode removes retired node row and all its data. Active or unknown
+// key is no-op. No transaction, so node row goes last: failed call leaves
+// row behind, next sweep retries cleanup. Registry mutex plus guard close
+// in-process re-list race. Cross-process purge window remains.
+func (s *Store) DeleteNode(ctx context.Context, nodeKey string) error {
+	s.registryMu.Lock()
+	defer s.registryMu.Unlock()
+
+	var doc struct {
+		Retired bool `bson:"retired"`
+	}
+
+	err := s.nodes.FindOne(ctx, bson.D{{Key: "_id", Value: nodeKey}},
+		options.FindOne().SetProjection(bson.D{{Key: "retired", Value: 1}})).Decode(&doc)
+	if err == mongo.ErrNoDocuments {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("delete node %s: %w", nodeKey, err)
+	}
+
+	if !doc.Retired {
+		return nil
+	}
+
+	filter := bson.D{{Key: "node_key", Value: nodeKey}}
+
+	for _, coll := range []*mongo.Collection{
+		s.countersLast,
+		s.trafficMinute,
+		s.trafficHour,
+		s.onlineUserMinute,
+		s.onlineUserHour,
+		s.onlineCurrent,
+	} {
+		if _, err := coll.DeleteMany(ctx, filter); err != nil {
+			return fmt.Errorf("delete node %s from %s: %w", nodeKey, coll.Name(), err)
+		}
+	}
+
+	// Row delete re-checks retired: re-list between guard and delete keeps row.
+	if _, err := s.nodes.DeleteOne(ctx, bson.D{{Key: "_id", Value: nodeKey}, {Key: "retired", Value: true}}); err != nil {
+		return fmt.Errorf("delete node %s: %w", nodeKey, err)
 	}
 
 	return nil

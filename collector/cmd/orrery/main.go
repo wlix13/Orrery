@@ -232,7 +232,7 @@ func serve(cfg *config.Config, nodes []config.ResolvedNode, cfgPath string, log 
 
 		for {
 			r := current.Load().Retention
-			if err := st.Retention(ctx, r.Minute.D(), r.Hour.D()); err != nil {
+			if err := st.Retention(ctx, r.Minute.D(), r.Hour.D(), r.Retired.D()); err != nil {
 				log.Error("retention", "err", err)
 			}
 

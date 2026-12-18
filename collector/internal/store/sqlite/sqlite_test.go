@@ -99,7 +99,7 @@ func writePollsAndStale(ctx context.Context, s store.Store, key string, base, st
 
 func runRetentionSweep(ctx context.Context, s store.Store, polls int, errs chan<- error) {
 	for range polls {
-		if err := s.Retention(ctx, 72*time.Hour, 90*24*time.Hour); err != nil {
+		if err := s.Retention(ctx, 72*time.Hour, 90*24*time.Hour, 30*24*time.Hour); err != nil {
 			errs <- fmt.Errorf("retention: %w", err)
 			return
 		}

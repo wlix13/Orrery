@@ -402,7 +402,7 @@ func testRetention(t *testing.T, s store.Store) {
 		t.Fatal(err)
 	}
 
-	if err := s.Retention(ctx, 72*time.Hour, 90*24*time.Hour); err != nil {
+	if err := s.Retention(ctx, 72*time.Hour, 90*24*time.Hour, 30*24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
