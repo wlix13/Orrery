@@ -116,7 +116,7 @@ The `uptime_s`, `num_goroutine`, `alloc_bytes`, `sys_bytes` and `num_gc` fields 
 | `stale` | Under 5 intervals. |
 | `down` | Older than that, or never polled successfully. |
 | `off` | `collect: off`. Never polled. |
-| `retired` | No longer in the config. Its history stays readable, it is never polled again, and it is absent from `/metrics`. |
+| `retired` | No longer in config. Never polled again, absent from `/metrics`. Deleted with history once `retention.retired` elapses. |
 
 ### `GET /api/nodes/{fleet}/{id}`
 
