@@ -89,6 +89,7 @@ Buckets are written at ingest into **both** minute and hour resolution (upsert `
 MongoDB caveat: standalone servers have no multi-document transactions, so `WriteSample` is ordered best-effort - the counter delta-base is persisted *first*, so a crash mid-write can under-count one poll interval but never double-count.
 SQLite writes stay fully transactional.
 The SQLite schema is versioned through `PRAGMA user_version`: opening a file applies the migrations it lacks.
+MongoDB schema and data changes run as named migrations recorded in `schema_migrations` collection, applied once on open in list order.
 
 ```text
 nodes           node_key PK (fleet/id), fleet, id, region, type, hostname,
@@ -103,7 +104,8 @@ online_current      node_key, email, ip, last_seen (snapshot per poll)
 
 Node status is derived at request time rather than stored: `up` if the last successful poll is under 2× the poll interval old, `stale` under 5×, else `down`.
 A node with `collect: off` reports `off` instead.
-A node dropped from the config keeps its row and history and reports `retired`; listing it again un-retires it.
+Node dropped from config keeps row and history and reports `retired` until `retention.retired` elapses, then hourly sweep deletes node with all data.
+Listing it again un-retires it.
 
 ### Configuration (`orrery.yaml`)
 

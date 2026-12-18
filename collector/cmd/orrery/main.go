@@ -55,7 +55,7 @@ func run(log *slog.Logger) error {
 	fs := flag.NewFlagSet("orrery", flag.ExitOnError)
 	cfgPath := fs.String("config", "orrery.yaml", "path to orrery.yaml")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "usage: orrery [-config path] <serve|probe <fleet/id>|version>\n")
+		fmt.Fprintf(fs.Output(), "usage: orrery [-config path] <serve|probe <fleet/id>|purge <fleet/id>|version>\n")
 		fs.PrintDefaults()
 	}
 
@@ -83,22 +83,40 @@ func run(log *slog.Logger) error {
 		return nil
 	}
 
-	cfg, nodes, err := load(*cfgPath)
-	if err != nil {
-		return err
-	}
-
-	warnConfig(cfg, log)
-
 	switch cmd {
 	case "serve":
+		cfg, nodes, err := load(*cfgPath)
+		if err != nil {
+			return err
+		}
+
+		warnConfig(cfg, log)
+
 		return serve(cfg, nodes, *cfgPath, log)
 	case "probe":
 		if len(rest) != 1 {
 			return errors.New("usage: orrery probe <fleet/id>")
 		}
 
+		cfg, nodes, err := load(*cfgPath)
+		if err != nil {
+			return err
+		}
+
+		warnConfig(cfg, log)
+
 		return probe(cfg, nodes, rest[0], log)
+	case "purge":
+		if len(rest) != 1 {
+			return errors.New("usage: orrery purge <fleet/id>")
+		}
+
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			return err
+		}
+
+		return purge(cfg, rest[0])
 	default:
 		fs.Usage()
 		return fmt.Errorf("unknown command %q", cmd)
@@ -232,7 +250,7 @@ func serve(cfg *config.Config, nodes []config.ResolvedNode, cfgPath string, log 
 
 		for {
 			r := current.Load().Retention
-			if err := st.Retention(ctx, r.Minute.D(), r.Hour.D()); err != nil {
+			if err := st.Retention(ctx, r.Minute.D(), r.Hour.D(), r.Retired.D()); err != nil {
 				log.Error("retention", "err", err)
 			}
 
@@ -338,6 +356,51 @@ func probe(cfg *config.Config, nodes []config.ResolvedNode, key string, log *slo
 			fmt.Printf("  %s (%d IPs)\n", u.Email, len(u.IPs))
 		}
 	}
+
+	return nil
+}
+
+// purge deletes retired node with all data ahead of retention window.
+// Active nodes refused: remove node from config and reload first so poller
+// stops before data is deleted.
+func purge(cfg *config.Config, key string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	st, err := openStore(cfg.DB)
+	if err != nil {
+		return err
+	}
+
+	defer st.Close()
+
+	statuses, err := st.NodeStatuses(ctx, store.AllFleets())
+	if err != nil {
+		return err
+	}
+
+	var target *store.NodeStatus
+
+	for i := range statuses {
+		if statuses[i].Key == key {
+			target = &statuses[i]
+			break
+		}
+	}
+
+	if target == nil {
+		return fmt.Errorf("unknown node %q", key)
+	}
+
+	if !target.Retired {
+		return fmt.Errorf("node %s is active: remove it from the config and reload before purging", key)
+	}
+
+	if err := st.DeleteNode(ctx, key); err != nil {
+		return err
+	}
+
+	fmt.Printf("purged %s and all its data\n", key)
 
 	return nil
 }

@@ -97,8 +97,9 @@ type PollConfig struct {
 }
 
 type RetentionConfig struct {
-	Minute Duration `yaml:"minute"`
-	Hour   Duration `yaml:"hour"`
+	Minute  Duration `yaml:"minute"`
+	Hour    Duration `yaml:"hour"`
+	Retired Duration `yaml:"retired"`
 }
 
 type MetricsConfig struct {
@@ -194,6 +195,10 @@ func (c *Config) applyDefaults() {
 		c.Retention.Hour = Duration(90 * 24 * time.Hour)
 	}
 
+	if c.Retention.Retired == 0 {
+		c.Retention.Retired = Duration(30 * 24 * time.Hour)
+	}
+
 	if c.HostKeyVerify == "" {
 		c.HostKeyVerify = VerifyKnownHosts
 	}
@@ -239,6 +244,10 @@ func (c *Config) validate() error {
 
 	if !validVerify(c.HostKeyVerify) {
 		errs = append(errs, fmt.Errorf("host_key_verify must be known_hosts|sshfp|insecure"))
+	}
+
+	if c.Retention.Retired < 0 {
+		errs = append(errs, errors.New("retention.retired must not be negative: it would delete every retired node on the next sweep"))
 	}
 
 	seen := map[string]bool{}

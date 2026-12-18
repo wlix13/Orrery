@@ -51,6 +51,9 @@ func Open(path string) (*Store, error) {
 var migrations = []string{
 	schema,
 	"ALTER TABLE nodes ADD COLUMN retired INTEGER NOT NULL DEFAULT 0",
+	"ALTER TABLE nodes ADD COLUMN retired_at INTEGER NOT NULL DEFAULT 0",
+	// Backfill legacy retired rows with upgrade time so they get full grace window, not deletion on first sweep.
+	"UPDATE nodes SET retired_at = strftime('%s','now') WHERE retired = 1 AND retired_at = 0",
 }
 
 func migrate(db *sql.DB) error {
@@ -190,11 +193,12 @@ func (s *Store) RegisterNodes(ctx context.Context, nodes []Node) error {
 		keys = append(keys, n.Key)
 
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO nodes (node_key, fleet, id, region, type, hostname, collect, retired)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+			INSERT INTO nodes (node_key, fleet, id, region, type, hostname, collect, retired, retired_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
 			ON CONFLICT(node_key) DO UPDATE SET
 			  fleet=excluded.fleet, id=excluded.id, region=excluded.region,
-			  type=excluded.type, hostname=excluded.hostname, collect=excluded.collect, retired=0`,
+			  type=excluded.type, hostname=excluded.hostname, collect=excluded.collect,
+			  retired=0, retired_at=0`,
 			n.Key, n.Fleet, n.ID, n.Region, n.Type, n.Hostname, n.Collect); err != nil {
 			return err
 		}
@@ -207,7 +211,11 @@ func (s *Store) RegisterNodes(ctx context.Context, nodes []Node) error {
 		args[i] = k
 	}
 
-	if _, err := tx.ExecContext(ctx, "UPDATE nodes SET retired=1 WHERE node_key NOT IN ("+placeholders+")", args...); err != nil {
+	// Already-retired rows keep original stamp: window runs from first retirement, not latest reload.
+	retireArgs := append([]any{time.Now().Unix()}, args...)
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE nodes SET retired=1, retired_at=? WHERE node_key NOT IN ("+placeholders+") AND retired=0",
+		retireArgs...); err != nil {
 		return err
 	}
 
@@ -430,8 +438,8 @@ const (
 	sweepSpanHour   = 86400 // a day of hour buckets
 )
 
-// Retention deletes buckets older than the configured windows.
-func (s *Store) Retention(ctx context.Context, minute, hour time.Duration) error {
+// Retention deletes buckets older than configured windows and nodes retired past retired window, with all their data.
+func (s *Store) Retention(ctx context.Context, minute, hour, retired time.Duration) error {
 	now := time.Now().Unix()
 	for _, t := range []struct {
 		table  string
@@ -451,7 +459,96 @@ func (s *Store) Retention(ctx context.Context, minute, hour time.Duration) error
 		}
 	}
 
+	// Node cleanup: retired past window. Unstamped rows (retired_at=0) kept - unknown retirement time, not expired.
+	cutoff := now - int64(retired.Seconds())
+
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT node_key FROM nodes WHERE retired=1 AND retired_at>0 AND retired_at<=?", cutoff)
+	if err != nil {
+		return fmt.Errorf("retention nodes: %w", err)
+	}
+
+	var keys []string
+
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return fmt.Errorf("retention nodes: %w", err)
+		}
+
+		keys = append(keys, k)
+	}
+
+	rows.Close()
+
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("retention nodes: %w", err)
+	}
+
+	for _, k := range keys {
+		if err := s.DeleteNode(ctx, k); err != nil {
+			return fmt.Errorf("retention node %s: %w", k, err)
+		}
+	}
+
 	return nil
+}
+
+// nodeDataTables lists every table holding per-node data, for DeleteNode.
+var nodeDataTables = []string{
+	"counters_last",
+	"traffic_minute",
+	"traffic_hour",
+	"online_user_minute",
+	"online_user_hour",
+	"online_current",
+}
+
+// DeleteNode removes retired node row and all its data. Active or unknown
+// key is no-op: guard runs inside same transaction as deletes.
+func (s *Store) DeleteNode(ctx context.Context, nodeKey string) error {
+	if err := s.acquireWrite(ctx); err != nil {
+		return err
+	}
+
+	defer s.releaseWrite()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+
+	defer tx.Rollback()
+
+	// Guard inside same transaction as deletes: node re-listed since sweep
+	// selection keeps row and history, unknown key is no-op.
+	var retired int
+
+	err = tx.QueryRowContext(ctx, "SELECT retired FROM nodes WHERE node_key=?", nodeKey).Scan(&retired)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if retired == 0 {
+		return nil
+	}
+
+	for _, table := range nodeDataTables {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE node_key=?", nodeKey); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM nodes WHERE node_key=?", nodeKey); err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }
 
 // sweepChunk deletes up to span seconds of the oldest expired buckets and
