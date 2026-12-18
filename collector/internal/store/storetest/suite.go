@@ -5,6 +5,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -44,6 +45,8 @@ func Run(t *testing.T, open Factory) {
 		{"UsersHubOnly", testUsersHubOnly},
 		{"RegisterNodesRetires", testRegisterNodesRetires},
 		{"Retention", testRetention},
+		{"RetiredNodeCleanup", testRetiredNodeCleanup},
+		{"DeleteNode", testDeleteNode},
 		{"ScopeIsolatesLists", testScopeIsolatesLists},
 		{"ScopeIsolatesAggregates", testScopeIsolatesAggregates},
 		{"ScopeZeroValueMatchesNothing", testScopeZeroValueMatchesNothing},
@@ -421,6 +424,174 @@ func testRetention(t *testing.T, s store.Store) {
 				t.Fatalf("expected 100-day-old hour data purged, got %+v", series)
 			}
 		}
+	}
+}
+
+// assertNodeKeys checks registered keys match want, in order.
+func assertNodeKeys(t *testing.T, s store.Store, want ...string) {
+	t.Helper()
+
+	statuses, err := s.NodeStatuses(context.Background(), store.AllFleets())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := make([]string, 0, len(statuses))
+	for _, st := range statuses {
+		got = append(got, st.Key)
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("node keys = %v, want %v", got, want)
+	}
+}
+
+// assertNodeGone checks node row and all data traces are gone. Reads stay
+// registry-independent: join-filtered queries cannot see orphan records.
+func assertNodeGone(t *testing.T, s store.Store, key string) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	statuses, err := s.NodeStatuses(ctx, store.AllFleets())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, st := range statuses {
+		if st.Key == key {
+			t.Fatalf("node %s still registered: %+v", key, st)
+		}
+	}
+
+	last, err := s.LastCounters(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(last) != 0 {
+		t.Fatalf("node %s still has counter baseline: %+v", key, last)
+	}
+
+	totals, err := s.NodeTotals(ctx, key, now.Unix(), now.Add(time.Hour).Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(totals) != 0 {
+		t.Fatalf("node %s still has traffic totals: %+v", key, totals)
+	}
+}
+
+func testRetiredNodeCleanup(t *testing.T, s store.Store) {
+	ctx := context.Background()
+
+	if err := s.RegisterNodes(ctx, testNodes); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, n := range testNodes {
+		if err := s.WriteSample(ctx, Sample{
+			NodeKey: n.Key, TS: now,
+			Counters:        map[string]int64{"c": 1},
+			Deltas:          []Delta{{Kind: "inbound", Entity: "t", Dir: "up", Bytes: 1}},
+			Online:          []xray.OnlineUser{{Email: "u@ns", IPs: []xray.OnlineIP{{IP: "192.0.2.1", LastSeen: now.Unix()}}}},
+			OnlineCollected: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Drop exit from config: flips to retired, history kept.
+	if err := s.RegisterNodes(ctx, testNodes[:1]); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inside window: retired node and its data survive sweep.
+	if err := s.Retention(ctx, 72*time.Hour, 90*24*time.Hour, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	assertNodeKeys(t, s, "main/mskA00", "main/nlA00")
+
+	last, err := s.LastCounters(ctx, "main/nlA00")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(last) == 0 {
+		t.Fatal("in-window sweep dropped retired node counter baseline")
+	}
+
+	totals, err := s.NodeTotals(ctx, "main/nlA00", now.Unix(), now.Add(time.Hour).Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(totals) == 0 {
+		t.Fatal("in-window sweep dropped retired node traffic")
+	}
+
+	// Window elapsed (zero window): retired node and all data gone, active node untouched.
+	if err := s.Retention(ctx, 72*time.Hour, 90*24*time.Hour, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	assertNodeKeys(t, s, "main/mskA00")
+	assertNodeGone(t, s, "main/nlA00")
+}
+
+func testDeleteNode(t *testing.T, s store.Store) {
+	ctx := context.Background()
+
+	seed(t, s)
+
+	// Retire exit: deletion authorizes retired nodes only.
+	if err := s.RegisterNodes(ctx, testNodes[:1]); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := s.DeleteNode(ctx, "main/nlA00")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !deleted {
+		t.Fatal("retired node not deleted")
+	}
+
+	assertNodeKeys(t, s, "main/mskA00")
+	assertNodeGone(t, s, "main/nlA00")
+
+	// Active node is no-op: row and history kept.
+	deleted, err = s.DeleteNode(ctx, "main/mskA00")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if deleted {
+		t.Fatal("active node deleted")
+	}
+
+	assertNodeKeys(t, s, "main/mskA00")
+
+	counters, err := s.Counters(ctx, store.AllFleets())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(counters) == 0 {
+		t.Fatal("active node history deleted")
+	}
+
+	// Unknown key is no-op.
+	deleted, err = s.DeleteNode(ctx, "main/gone00")
+	if err != nil {
+		t.Fatalf("delete unknown node: %v", err)
+	}
+
+	if deleted {
+		t.Fatal("unknown node deleted")
 	}
 }
 
