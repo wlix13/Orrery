@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/wlix13/Orrery/compare/v0.3.0...v0.4.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **collector:** retired nodes are deleted with all their data once retention.retired (default 30d) elapses; previously kept forever. SQLite schema version bumped (retired_at column), so older binaries refuse to open newer database files.
+
+### Features
+
+* **collector:** add orrery purge command for retired nodes ([aca4530](https://github.com/wlix13/Orrery/commit/aca4530763237c8b98e4a0c203f5bcfa7ad19fff))
+* **collector:** delete retired nodes after retention.retired window ([31df51f](https://github.com/wlix13/Orrery/commit/31df51f53619f59360c0b805b974b41673b02905))
+* **collector:** stamp retired nodes with a retirement timestamp ([0cbdd40](https://github.com/wlix13/Orrery/commit/0cbdd40cbdcd8623cb010e4cdc27621fcfc93410))
+
 ## [0.3.0](https://github.com/wlix13/Orrery/compare/v0.2.0...v0.3.0) (2026-09-16)
 
 
