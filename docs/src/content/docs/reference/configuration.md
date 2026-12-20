@@ -15,7 +15,7 @@ A reload that fails to parse or validate is logged and the running config stays.
 
 On reload, `fleets`, `auth`, `poll`, `retention`, `host_key_verify` and `sshfp_require_dnssec` take effect.
 Only pollers whose node changed restart; the rest keep their connection.
-A node that disappears from the config is kept as `retired` rather than deleted.
+Node dropped from config stays `retired` until `retention.retired` elapses, then deleted with all data.
 
 `listen`, `db`, `metrics` and `dashboard` are wired once at startup; changing them logs a warning and needs a restart.
 
@@ -70,8 +70,13 @@ The dashboard needs no configuration for this: a token scoped to one fleet gets 
 |---|---|---|
 | `retention.minute` | `72h` | How long minute-resolution buckets are kept. |
 | `retention.hour` | `2160h` | How long hour-resolution buckets are kept. |
+| `retention.retired` | `720h` | How long retired node is kept before deletion with all data. |
 
 Both resolutions are written at ingest, so retention is a delete rather than a rollup job.
+Hourly sweep deletes nodes retired past `retention.retired` with counters, traffic buckets and online presence, so same-id re-deploy starts with fresh records.
+Re-listing retired node before window elapses un-retires it and keeps history.
+`orrery purge <fleet/id>` deletes retired node with all data immediately, ahead of window.
+Active nodes refused.
 
 ## `metrics` and `dashboard`
 

@@ -18,6 +18,7 @@ poll:
 retention:
   minute: 72h                   # minute-resolution buckets
   hour: 2160h                   # hour-resolution buckets (90 days)
+  retired: 720h                 # retired nodes kept before deletion with all data (30 days)
 
 metrics:
   enabled: false                 # Prometheus text at /metrics (same bearer token)

@@ -144,7 +144,9 @@ The dashboard needs no configuration for this: a single-fleet token simply gets 
 
 Edit the fleet's topology file and deploy the node as usual.
 The collector picks the change up on its own within seconds (see [Reloading](/Orrery/reference/configuration/#reloading)), or right away on `systemctl reload orrery`.
-A removed node stays in the API and dashboard as `retired` with its history intact; listing it again resumes polling.
+Removed node stays in API and dashboard as `retired` with history kept until `retention.retired` (default 30 days) elapses, then deleted with all data.
+Listing it again resumes polling.
+`orrery purge <fleet/id>` deletes retired node earlier.
 Nodes outside the topology go under `fleets[].nodes` with an `address` and `type`.
 
 ### What happens when things restart?

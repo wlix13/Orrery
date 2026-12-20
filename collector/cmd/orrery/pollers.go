@@ -12,10 +12,11 @@ import (
 
 // pollerSet holds running pollers, reconciled against config on every (re)load, touched by one goroutine only.
 type pollerSet struct {
-	st      store.Store
-	log     *slog.Logger
-	cfg     *atomic.Pointer[config.Config] // shared with API and retention sweep
-	running map[string]*runningPoller
+	st         store.Store
+	log        *slog.Logger
+	cfg        *atomic.Pointer[config.Config] // shared with API and retention sweep
+	running    map[string]*runningPoller
+	registered []store.Node // last successfully registered set, nil before first success
 }
 
 // pollerSpec is everything one poller is built from, any change restarts it.
@@ -131,12 +132,21 @@ func (ps *pollerSet) apply(ctx context.Context, cfg *config.Config, nodes []conf
 		release(built)
 		ps.launch(ctx, halted)
 
+		// Failed call may have partially applied: re-assert running registry
+		// so retirement flags match config actually polled.
+		if ps.registered != nil {
+			if compErr := ps.st.RegisterNodes(ctx, ps.registered); compErr != nil {
+				ps.log.Error("registry compensation failed", "err", compErr)
+			}
+		}
+
 		return err
 	}
 
 	release(halted)
 	ps.launch(ctx, built)
 	ps.cfg.Store(cfg)
+	ps.registered = storeNodes
 	ps.log.Info("config applied", "nodes", len(nodes), "polling", len(ps.running), "started", len(start), "stopped", len(stop))
 
 	return nil

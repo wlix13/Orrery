@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wlix13/orrery/collector/internal/topology"
 )
@@ -53,6 +54,10 @@ func TestLoadDefaults(t *testing.T) {
 	if f.XrayAPIPort != 10085 || f.Dial != DialSSH || f.Collect.Hub != CollectFull || f.Collect.Exit != CollectTraffic {
 		t.Errorf("fleet defaults not applied: %+v", f)
 	}
+
+	if cfg.Retention.Retired.D() != 30*24*time.Hour {
+		t.Errorf("retention.retired default not applied: %+v", cfg.Retention)
+	}
 }
 
 func TestTokenEnvExpansion(t *testing.T) {
@@ -82,6 +87,7 @@ func TestValidationErrors(t *testing.T) {
 		{"bad dial", strings.Replace(minimal, "dial: direct", "dial: carrier-pigeon", 1), "invalid dial"},
 		{"type required without topology", strings.Replace(minimal, "        type: exit\n", "", 1), "type is required"},
 		{"ssh needs user", strings.Replace(strings.Replace(minimal, "dial: direct", "dial: ssh", 1), "user: ops, ", "", 1), "ssh.user is required"},
+		{"negative retired window", "retention:\n  retired: -1h\n" + minimal, "retention.retired must not be negative"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
