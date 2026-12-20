@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -13,8 +15,10 @@ import (
 
 // TestPurgeCLI pins purge command contract against real sqlite store:
 // retired node purged with data gone, unknown node and active node refused.
+// Config file carries auth token expanding to empty env.
 func TestPurgeCLI(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "test.db")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
 	ctx := context.Background()
 
 	st, err := sqlite.Open(path)
@@ -50,9 +54,19 @@ func TestPurgeCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.Config{DB: path}
+	cfgPath := filepath.Join(dir, "orrery.yaml")
 
-	if err := purge(cfg, "main/nlA00"); err != nil {
+	cfgYAML := fmt.Sprintf("db: %q\nauth:\n  tokens:\n    - name: MAIN\n      token: \"${ORRERY_TEST_UNSET}\"\n", path)
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := config.LoadDB(cfgPath)
+	if err != nil {
+		t.Fatalf("load db: %v", err)
+	}
+
+	if err := purge(db, "main/nlA00"); err != nil {
 		t.Fatalf("purge retired node: %v", err)
 	}
 
@@ -77,11 +91,11 @@ func TestPurgeCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := purge(cfg, "main/nlA00"); err == nil {
+	if err := purge(db, "main/nlA00"); err == nil {
 		t.Fatal("purge unknown node succeeded")
 	}
 
-	if err := purge(cfg, "main/mskA00"); err == nil {
+	if err := purge(db, "main/mskA00"); err == nil {
 		t.Fatal("purge active node succeeded")
 	}
 }

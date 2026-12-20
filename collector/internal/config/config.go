@@ -147,6 +147,15 @@ type NodeOverride struct {
 
 // Load reads, expands env vars in secrets, applies defaults, and validates.
 func Load(path string) (*Config, error) {
+	return load(path, true)
+}
+
+// LoadNoAuth is Load without auth validation.
+func LoadNoAuth(path string) (*Config, error) {
+	return load(path, false)
+}
+
+func load(path string, withAuth bool) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -163,12 +172,37 @@ func Load(path string) (*Config, error) {
 		cfg.Auth.Tokens[i].Token = os.ExpandEnv(cfg.Auth.Tokens[i].Token)
 	}
 
-	if err := cfg.validate(); err != nil {
+	if err := cfg.validate(withAuth); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 
 	return &cfg, nil
 }
+
+// LoadDB reads only db setting and applies its default when omitted.
+// No other defaults or validation.
+func LoadDB(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+
+	var stub struct {
+		DB string `yaml:"db"`
+	}
+
+	if err := yaml.Unmarshal(raw, &stub); err != nil {
+		return "", fmt.Errorf("parse %s: %w", path, err)
+	}
+
+	if stub.DB == "" {
+		stub.DB = defaultDB
+	}
+
+	return stub.DB, nil
+}
+
+const defaultDB = "orrery.db" // db setting when omitted
 
 func (c *Config) applyDefaults() {
 	if c.Listen == "" {
@@ -176,7 +210,7 @@ func (c *Config) applyDefaults() {
 	}
 
 	if c.DB == "" {
-		c.DB = "orrery.db"
+		c.DB = defaultDB
 	}
 
 	if c.Poll.Interval == 0 {
@@ -234,13 +268,15 @@ func (c *Config) applyDefaults() {
 	}
 }
 
-func (c *Config) validate() error {
+func (c *Config) validate(withAuth bool) error {
 	var errs []error
 	if len(c.Fleets) == 0 {
 		errs = append(errs, errors.New("at least one fleet is required"))
 	}
 
-	errs = append(errs, c.validateAuth()...)
+	if withAuth {
+		errs = append(errs, c.validateAuth()...)
+	}
 
 	if !validVerify(c.HostKeyVerify) {
 		errs = append(errs, fmt.Errorf("host_key_verify must be known_hosts|sshfp|insecure"))
