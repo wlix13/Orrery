@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/wlix13/Orrery/compare/v0.4.0...v0.4.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **collector:** skip unneeded config validation for probe and purge ([3a1a838](https://github.com/wlix13/Orrery/commit/3a1a838a091af965d2ee8ffd6eb70d7e4b7bdc85))
+
 ## [0.4.0](https://github.com/wlix13/Orrery/compare/v0.3.0...v0.4.0) (2026-12-20)
 
 
