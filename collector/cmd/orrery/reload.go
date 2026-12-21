@@ -44,7 +44,7 @@ func (ps *pollerSet) reload(ctx context.Context, path string, stamp map[string]s
 	before := ps.stamp(path)
 	old := ps.cfg.Load()
 
-	cfg, nodes, err := load(path)
+	cfg, nodes, err := load(path, config.Load)
 	if err == nil {
 		err = ps.apply(ctx, cfg, nodes)
 	}

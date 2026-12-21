@@ -6,7 +6,7 @@ description: Every setting the collector reads from orrery.yaml.
 The collector reads a single YAML file, `-config orrery.yaml` by default.
 A complete annotated example lives at [`orrery.example.yaml`](https://github.com/wlix13/Orrery/blob/main/orrery.example.yaml) in the repository; copy it and edit.
 
-Values are env-expanded, so `${ORRERY_TOKEN}` picks the token up from the environment rather than baking a secret into the file.
+Token values are env-expanded, so `${ORRERY_TOKEN}` picks the token up from the environment rather than baking a secret into the file.
 
 ## Reloading
 

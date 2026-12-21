@@ -85,7 +85,7 @@ func run(log *slog.Logger) error {
 
 	switch cmd {
 	case "serve":
-		cfg, nodes, err := load(*cfgPath)
+		cfg, nodes, err := load(*cfgPath, config.Load)
 		if err != nil {
 			return err
 		}
@@ -98,7 +98,7 @@ func run(log *slog.Logger) error {
 			return errors.New("usage: orrery probe <fleet/id>")
 		}
 
-		cfg, nodes, err := load(*cfgPath)
+		cfg, nodes, err := load(*cfgPath, config.LoadNoAuth)
 		if err != nil {
 			return err
 		}
@@ -111,12 +111,12 @@ func run(log *slog.Logger) error {
 			return errors.New("usage: orrery purge <fleet/id>")
 		}
 
-		cfg, err := config.Load(*cfgPath)
+		db, err := config.LoadDB(*cfgPath)
 		if err != nil {
 			return err
 		}
 
-		return purge(cfg, rest[0])
+		return purge(db, rest[0])
 	default:
 		fs.Usage()
 		return fmt.Errorf("unknown command %q", cmd)
@@ -124,8 +124,8 @@ func run(log *slog.Logger) error {
 }
 
 // load reads config and resolves every fleet's nodes.
-func load(path string) (*config.Config, []config.ResolvedNode, error) {
-	cfg, err := config.Load(path)
+func load(path string, loadCfg func(string) (*config.Config, error)) (*config.Config, []config.ResolvedNode, error) {
+	cfg, err := loadCfg(path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -363,11 +363,11 @@ func probe(cfg *config.Config, nodes []config.ResolvedNode, key string, log *slo
 // purge deletes retired node with all data ahead of retention window.
 // Active nodes refused: remove node from config and reload first so poller
 // stops before data is deleted.
-func purge(cfg *config.Config, key string) error {
+func purge(db, key string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	st, err := openStore(cfg.DB)
+	st, err := openStore(db)
 	if err != nil {
 		return err
 	}
