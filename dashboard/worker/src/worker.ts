@@ -21,6 +21,11 @@ export interface Env {
   ACCESS_AUD?: string;
 }
 
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+let cachedTokensRaw: string | undefined;
+let cachedTokensMap: Map<string, string> | null = new Map();
+
 // email is set when Cloudflare Access authenticated the request.
 type Auth = { ok: true; email: string | null } | { ok: false; response: Response };
 
@@ -34,8 +39,8 @@ function jsonError(code: string, message: string, status: number): Response {
 
 // Best-effort constant-time compare, mirroring the collector's bearer-token check.
 function timingSafeEqual(a: string, b: string): boolean {
-  const aBytes = new TextEncoder().encode(a);
-  const bBytes = new TextEncoder().encode(b);
+  const aBytes = textEncoder.encode(a);
+  const bBytes = textEncoder.encode(b);
   const len = Math.max(aBytes.length, bBytes.length);
   let diff = aBytes.length ^ bBytes.length;
   for (let i = 0; i < len; i++) {
@@ -80,20 +85,50 @@ async function authenticate(request: Request, env: Env): Promise<Auth> {
 
 // Null when COLLECTOR_TOKENS is set but unparseable, so a bad mapping fails the
 // request instead of falling back to the default token.
-function tokenMap(env: Env): Record<string, string> | null {
-  if (!env.COLLECTOR_TOKENS) return {};
+function tokenMap(env: Env): Map<string, string> | null {
+  const raw = env.COLLECTOR_TOKENS;
+  if (!raw) return new Map();
+  if (raw === cachedTokensRaw) return cachedTokensMap;
 
+  cachedTokensRaw = raw;
   try {
-    const parsed = JSON.parse(env.COLLECTOR_TOKENS) as Record<string, string>;
-    return Object.fromEntries(Object.entries(parsed).map(([email, token]) => [email.toLowerCase(), token]));
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      cachedTokensMap = null;
+      return cachedTokensMap;
+    }
+    const entries = Object.entries(parsed);
+    if (entries.some(([, token]) => typeof token !== "string")) {
+      cachedTokensMap = null;
+      return cachedTokensMap;
+    }
+    cachedTokensMap = new Map(entries.map(([email, token]) => [email.toLowerCase(), token as string]));
   } catch {
-    return null;
+    cachedTokensMap = null;
   }
+  return cachedTokensMap;
 }
 
 // Names the Access visitor in /api/me; the fleet scope stays the collector's answer.
 async function meWithIdentity(upstream: Response, email: string): Promise<Response> {
-  const body = (await upstream.json()) as Record<string, unknown>;
+  const raw = await upstream.arrayBuffer();
+  let body: unknown;
+  try {
+    body = JSON.parse(textDecoder.decode(raw));
+  } catch {
+    body = null;
+  }
+
+  // Non-object upstream body passes through byte-for-byte.
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    const headers = new Headers(upstream.headers);
+    headers.set("Cache-Control", "no-store");
+    headers.delete("content-encoding");
+    headers.delete("content-length");
+    const passthroughBody = upstream.status === 204 || upstream.status === 205 ? null : raw;
+    return new Response(passthroughBody, { status: upstream.status, statusText: upstream.statusText, headers });
+  }
+
   return new Response(JSON.stringify({ ...body, name: email, method: "cloudflare_access" }), {
     status: upstream.status,
     headers: { "content-type": "application/json", "cache-control": "no-store" },
@@ -120,7 +155,7 @@ export default {
       return jsonError("server_misconfigured", "COLLECTOR_TOKENS is not valid JSON", 500);
     }
 
-    const collectorToken = (auth.email ? tokens[auth.email.toLowerCase()] : undefined) ?? env.COLLECTOR_TOKEN;
+    const collectorToken = (auth.email ? tokens.get(auth.email.toLowerCase()) : undefined) ?? env.COLLECTOR_TOKEN;
     if (!collectorToken) {
       return jsonError("forbidden", "no collector token is mapped to this identity", 403);
     }

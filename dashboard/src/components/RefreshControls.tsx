@@ -8,18 +8,22 @@ interface RefreshControlsProps {
   className?: string;
 }
 
-/** Last-updated caption + manual refresh, shared by page headers. */
+/** Last-updated caption and manual refresh control. */
 export function RefreshControls({ updatedAt, refreshing, onRefresh, className }: RefreshControlsProps) {
-  const caption = refreshing ? "Updating…" : updatedAt != null ? `Updated ${formatRelativeTime(updatedAt)}` : null;
+  const caption = refreshing ? "Updating..." : updatedAt != null ? `Updated ${formatRelativeTime(updatedAt)}` : null;
 
   return (
-    <div className={`flex items-center gap-2 ${className ?? ""}`}>
-      {caption !== null && <span className="font-mono text-xs text-text-muted">{caption}</span>}
+    <div className={`flex flex-wrap items-center gap-2 ${className ?? ""}`}>
+      {caption !== null && (
+        <span role={refreshing ? "status" : undefined} className="font-mono text-xs text-text-muted">
+          {caption}
+        </span>
+      )}
       <button
         type="button"
         onClick={onRefresh}
         disabled={refreshing}
-        className="rounded-md border border-border/80 px-2 py-1 text-xs text-text-muted transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
+        className="inline-flex h-8 items-center justify-center rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-text-muted transition-colors hover:border-border-strong hover:text-text disabled:opacity-50 [@media(pointer:coarse)]:min-h-11"
       >
         Refresh
       </button>

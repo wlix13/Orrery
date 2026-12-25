@@ -8,7 +8,7 @@ interface State {
   error: Error | null;
 }
 
-/** Catches render errors so a single page crash doesn't blank the whole SPA. */
+/** Catches render errors so one page crash does not blank whole SPA. */
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { error: null };
 
@@ -31,12 +31,12 @@ export class ErrorBoundary extends Component<Props, State> {
         <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 px-4 text-center">
           <h1 className="page-title">Something went wrong</h1>
           <p className="max-w-md text-sm text-text-muted">
-            {this.state.error.message || "An unexpected error occurred while rendering this page."}
+            {this.state.error.message || "An unexpected error occurred while rendering this page"}
           </p>
           <button
             type="button"
             onClick={this.reload}
-            className="rounded-md bg-accent px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover"
+            className="inline-flex h-9 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-ink transition-opacity hover:opacity-90 [@media(pointer:coarse)]:min-h-11"
           >
             Reload
           </button>

@@ -20,13 +20,14 @@ export function StatusDot({ status, showLabel = true, className }: StatusDotProp
   const help = STATUS_HELP[status];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 ${className ?? ""}`}
+      role={showLabel ? undefined : "img"}
+      className={`inline-flex items-center gap-2 ${className ?? ""}`}
       title={`${label}: ${help}`}
       aria-label={`${label}: ${help}`}
     >
       <span
         className={`inline-block h-2 w-2 shrink-0 rounded-full ${STATUS_COLOR_CLASS[status]}`}
-        aria-hidden
+        aria-hidden="true"
       />
       {showLabel && <span className="text-sm text-text-muted">{label}</span>}
     </span>

@@ -5,11 +5,20 @@ export const ACCESS_HEADER = "Cf-Access-Jwt-Assertion";
 
 const KEY_TTL_MS = 60 * 60 * 1000;
 const REFRESH_FLOOR_MS = 60 * 1000;
+const MAX_STALE_MS = 24 * 60 * 60 * 1000;
+const FETCH_TIMEOUT_MS = 10 * 1000;
+const INFLIGHT_MAX_AGE_MS = FETCH_TIMEOUT_MS + 2 * 1000;
 const CLOCK_SKEW_S = 60;
 
 interface Jwks {
   keys: Map<string, CryptoKey>;
   fetchedAt: number;
+  lastAttemptAt: number;
+}
+
+interface InflightJwks {
+  promise: Promise<Jwks>;
+  startedAt: number;
 }
 
 interface AccessHeader {
@@ -25,7 +34,10 @@ interface AccessClaims {
   email?: string;
 }
 
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
 const jwksCache = new Map<string, Jwks>();
+const inflightJwks = new Map<string, InflightJwks>();
 
 function decodeSegment(segment: string): Uint8Array {
   const base64 = segment.replace(/-/g, "+").replace(/_/g, "/");
@@ -38,45 +50,129 @@ function decodeSegment(segment: string): Uint8Array {
 }
 
 function decodeJson<T>(segment: string): T {
-  return JSON.parse(new TextDecoder().decode(decodeSegment(segment))) as T;
+  return JSON.parse(textDecoder.decode(decodeSegment(segment))) as T;
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error("access certs: timed out"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : new Error("access certs: timed out"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 async function fetchJwks(url: string): Promise<Jwks> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`access certs: HTTP ${response.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("access certs: timed out")), FETCH_TIMEOUT_MS);
+
+  try {
+    const response = await raceAbort(fetch(url, { signal: controller.signal }), controller.signal);
+    if (!response.ok) {
+      throw new Error(`access certs: HTTP ${response.status}`);
+    }
+
+    const body = (await raceAbort(response.json(), controller.signal)) as { keys?: JsonWebKey[] };
+    const keys = new Map<string, CryptoKey>();
+
+    for (const jwk of body.keys ?? []) {
+      const kid = (jwk as { kid?: string }).kid;
+      if (!kid || jwk.kty !== "RSA") continue;
+
+      keys.set(
+        kid,
+        await raceAbort(
+          crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]),
+          controller.signal,
+        ),
+      );
+    }
+
+    if (keys.size === 0) {
+      throw new Error("access certs: no usable RSA keys");
+    }
+
+    const now = Date.now();
+    return { keys, fetchedAt: now, lastAttemptAt: now };
+  } finally {
+    clearTimeout(timer);
   }
-
-  const body = (await response.json()) as { keys?: JsonWebKey[] };
-  const keys = new Map<string, CryptoKey>();
-
-  for (const jwk of body.keys ?? []) {
-    const kid = (jwk as { kid?: string }).kid;
-    if (!kid || jwk.kty !== "RSA") continue;
-
-    keys.set(
-      kid,
-      await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]),
-    );
-  }
-
-  if (keys.size === 0) {
-    throw new Error("access certs: no usable RSA keys");
-  }
-
-  return { keys, fetchedAt: Date.now() };
 }
 
-// Refetches on expiry, and on an unknown kid at most once per REFRESH_FLOOR_MS
-// so forged kids cannot drive the certs endpoint.
+// Refetches on expiry, and on an unknown kid, at most once per REFRESH_FLOOR_MS
+// so forged kids cannot drive the certs endpoint. A failed refetch keeps the
+// cached keys for up to MAX_STALE_MS.
 async function signingKey(teamDomain: string, kid: string): Promise<CryptoKey> {
   const url = `https://${teamDomain}/cdn-cgi/access/certs`;
   let jwks = jwksCache.get(url);
 
-  const age = jwks ? Date.now() - jwks.fetchedAt : Infinity;
-  if (age > KEY_TTL_MS || (!jwks?.keys.has(kid) && age > REFRESH_FLOOR_MS)) {
-    jwks = await fetchJwks(url);
-    jwksCache.set(url, jwks);
+  const cached = jwks;
+  const now = Date.now();
+  const age = cached ? now - cached.fetchedAt : Infinity;
+  const sinceAttempt = cached ? now - cached.lastAttemptAt : Infinity;
+  if (sinceAttempt > REFRESH_FLOOR_MS && (age > KEY_TTL_MS || !cached?.keys.has(kid))) {
+    let entry = inflightJwks.get(url);
+    if (entry && now - entry.startedAt > INFLIGHT_MAX_AGE_MS) {
+      inflightJwks.delete(url);
+      entry = undefined;
+    }
+    if (!entry) {
+      const startedAt = now;
+      const promise = fetchJwks(url)
+        .then((fresh) => {
+          if (inflightJwks.get(url)?.promise === promise) {
+            jwksCache.set(url, fresh);
+          }
+          return fresh;
+        })
+        .finally(() => {
+          if (inflightJwks.get(url)?.promise === promise) {
+            inflightJwks.delete(url);
+          }
+        });
+      // Prevent unhandled rejection if initiating caller is cancelled or times out.
+      promise.catch(() => {});
+      entry = { promise, startedAt };
+      inflightJwks.set(url, entry);
+    }
+
+    const waitController = new AbortController();
+    const waitTimer = setTimeout(
+      () => waitController.abort(new Error("access certs: timed out")),
+      FETCH_TIMEOUT_MS,
+    );
+    try {
+      const fetched = await raceAbort(entry.promise, waitController.signal);
+      jwks = jwksCache.get(url) ?? fetched;
+    } catch (err: unknown) {
+      const latest = jwksCache.get(url);
+      const fallback = latest ?? cached;
+      if (!fallback) throw err;
+      console.log("access certs refresh failed, using cached keys:", err instanceof Error ? err.message : err);
+      if (!latest || latest === cached) {
+        fallback.lastAttemptAt = Date.now();
+      }
+      jwks = fallback;
+    } finally {
+      clearTimeout(waitTimer);
+    }
+  }
+
+  if (jwks && Date.now() - jwks.fetchedAt > MAX_STALE_MS) {
+    throw new Error("access certs: cached keys too old");
   }
 
   const key = jwks?.keys.get(kid);
@@ -110,7 +206,7 @@ export async function verifyAccessJwt(assertion: string, teamDomain: string, aud
   }
 
   const key = await signingKey(teamDomain, header.kid);
-  const signed = new TextEncoder().encode(`${rawHeader}.${rawPayload}`);
+  const signed = textEncoder.encode(`${rawHeader}.${rawPayload}`);
   const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, decodeSegment(rawSignature), signed);
   if (!valid) {
     throw new Error("signature does not verify");

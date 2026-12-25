@@ -137,3 +137,89 @@ test("leaves other routes untouched", async () => {
 
   expect(await res.json()).toEqual({ name: "ops", method: "token", fleets: ["main"] });
 });
+
+test("passes a non-JSON /api/me body through and ignores prototype keys in the token map", async () => {
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(String(input), init);
+    if (request.url === CERTS_URL) {
+      return new Response(JSON.stringify(jwks), { headers: { "content-type": "application/json" } });
+    }
+
+    upstream.push(request);
+    return new Response("<html>bad gateway page</html>", { headers: { "content-type": "text/html" } });
+  });
+
+  const e = withAccess({ COLLECTOR_TOKENS: JSON.stringify({ "caas@example.com": "caas-token" }) });
+  const res = await call(e, await accessHeader("constructor"));
+
+  expect(res.status).toBe(200);
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  expect(await res.text()).toBe("<html>bad gateway page</html>");
+  expect(upstream[0]!.headers.get("Authorization")).toBe("Bearer default-token");
+});
+
+test("preserves raw bytes on non-UTF-8 non-object /api/me fallback", async () => {
+  const rawBytes = new Uint8Array([0xff, 0xfe, 0x00, 0x41]);
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(String(input), init);
+    if (request.url === CERTS_URL) {
+      return new Response(JSON.stringify(jwks), { headers: { "content-type": "application/json" } });
+    }
+
+    upstream.push(request);
+    return new Response(rawBytes, {
+      status: 200,
+      statusText: "Custom OK",
+      headers: { "content-type": "application/octet-stream" },
+    });
+  });
+
+  const res = await call(withAccess(), await accessHeader("ops@example.com"));
+
+  expect(res.status).toBe(200);
+  expect(res.statusText).toBe("Custom OK");
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  expect(res.headers.get("content-type")).toBe("application/octet-stream");
+  expect(new Uint8Array(await res.arrayBuffer())).toEqual(rawBytes);
+});
+
+test("fails closed when COLLECTOR_TOKENS is non-object JSON or has non-string values", async () => {
+  for (const raw of ["[]", "123", JSON.stringify({ "ops@example.com": 42 })]) {
+    const res = await call(withAccess({ COLLECTOR_TOKENS: raw }), await accessHeader("ops@example.com"));
+    expect(res.status).toBe(500);
+    expect(upstream).toHaveLength(0);
+  }
+});
+
+test("handles 204 /api/me and strips stale encoding/length headers on non-object fallback", async () => {
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(String(input), init);
+    if (request.url === CERTS_URL) {
+      return new Response(JSON.stringify(jwks), { headers: { "content-type": "application/json" } });
+    }
+    upstream.push(request);
+    return new Response(null, { status: 204 });
+  });
+
+  const res204 = await call(withAccess(), await accessHeader("ops@example.com"));
+  expect(res204.status).toBe(204);
+  expect(res204.headers.get("cache-control")).toBe("no-store");
+
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(String(input), init);
+    if (request.url === CERTS_URL) {
+      return new Response(JSON.stringify(jwks), { headers: { "content-type": "application/json" } });
+    }
+    upstream.push(request);
+    return new Response("plain text", {
+      status: 200,
+      headers: { "content-type": "text/plain", "content-encoding": "gzip", "content-length": "999" },
+    });
+  });
+
+  const resText = await call(withAccess(), await accessHeader("ops@example.com"));
+  expect(resText.status).toBe(200);
+  expect(resText.headers.get("content-encoding")).toBeNull();
+  expect(resText.headers.get("content-length")).toBeNull();
+  expect(await resText.text()).toBe("plain text");
+});

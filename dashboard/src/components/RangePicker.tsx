@@ -10,7 +10,7 @@ interface RangePickerProps {
 export function RangePicker({ value, onChange, className }: RangePickerProps) {
   return (
     <div
-      className={`inline-flex items-center gap-0.5 rounded-lg border border-border/80 bg-surface/90 p-0.5 ${className ?? ""}`}
+      className={`inline-flex items-center gap-1 rounded-lg border border-border bg-surface p-1 ${className ?? ""}`}
       role="group"
       aria-label="Time range"
     >
@@ -21,12 +21,12 @@ export function RangePicker({ value, onChange, className }: RangePickerProps) {
           onClick={() => onChange(range)}
           title={rangeLabel(range)}
           aria-label={rangeLabel(range)}
-          className={`rounded-md px-2.5 py-1.5 font-mono text-[0.7rem] font-medium transition-colors ${
-            range === value
-              ? "bg-accent text-white"
-              : "text-text-muted hover:bg-surface-raised hover:text-text"
-          }`}
           aria-pressed={range === value}
+          className={`inline-flex h-8 items-center justify-center rounded-md border px-2.5 font-mono text-xs font-medium transition-colors [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${
+            range === value
+              ? "border-accent/50 bg-accent-soft text-accent-hover"
+              : "border-transparent text-text-muted hover:bg-surface-hover hover:text-text"
+          }`}
         >
           {range}
         </button>

@@ -8,16 +8,16 @@ interface SeenPickerProps {
   className?: string;
 }
 
-/** Lookback for "hubs seen recently" - independent of the traffic RangePicker. */
+/** Lookback for hubs seen recently, independent of traffic RangePicker. */
 export function SeenPicker({ value, onChange, className }: SeenPickerProps) {
   return (
     <div
-      className={`inline-flex items-center gap-1.5 ${className ?? ""}`}
+      className={`inline-flex items-center gap-2 ${className ?? ""}`}
       role="group"
       aria-label="Hubs seen within"
     >
       <span className="text-xs text-text-muted">Seen</span>
-      <div className="inline-flex items-center gap-0.5 rounded-lg border border-border/80 bg-surface/90 p-0.5">
+      <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface p-1">
         {OPTIONS.map((opt) => (
           <button
             key={opt}
@@ -25,12 +25,12 @@ export function SeenPicker({ value, onChange, className }: SeenPickerProps) {
             onClick={() => onChange(opt)}
             title={`Hubs with activity in the last ${opt}`}
             aria-label={`Hubs seen in last ${opt}`}
-            className={`rounded-md px-2 py-1 font-mono text-[0.7rem] font-medium transition-colors ${
-              opt === value
-                ? "bg-accent text-white"
-                : "text-text-muted hover:bg-surface-raised hover:text-text"
-            }`}
             aria-pressed={opt === value}
+            className={`inline-flex h-8 items-center justify-center rounded-md border px-2.5 font-mono text-xs font-medium transition-colors [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${
+              opt === value
+                ? "border-accent/50 bg-accent-soft text-accent-hover"
+                : "border-transparent text-text-muted hover:bg-surface-hover hover:text-text"
+            }`}
           >
             {opt}
           </button>

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link, useRouter, type Route } from "../lib/router";
 import { useTheme } from "../lib/theme";
 import { useAuth } from "../lib/auth";
+import { preloadRoute } from "../lib/preload";
 
 type IconName = "overview" | "nodes" | "users" | "settings";
 
@@ -33,11 +34,10 @@ function writeCollapsed(collapsed: boolean): void {
   try {
     localStorage.setItem(COLLAPSE_KEY, collapsed ? "collapsed" : "expanded");
   } catch {
-    // storage unavailable; the toggle still works for this session
+    // storage unavailable, session toggle still works
   }
 }
 
-/** Nav glyphs; inline because the app carries no icon dependency. */
 function NavIcon({ name }: { name: IconName }) {
   return (
     <svg
@@ -46,11 +46,11 @@ function NavIcon({ name }: { name: IconName }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
       className="shrink-0"
-      aria-hidden
+      aria-hidden="true"
     >
       {name === "overview" && (
         <>
@@ -93,59 +93,72 @@ function ChevronIcon({ pointsRight }: { pointsRight: boolean }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
       className="shrink-0"
-      aria-hidden
+      aria-hidden="true"
     >
       <path d={pointsRight ? "M9 6l6 6-6 6" : "M15 6l-6 6 6 6"} />
     </svg>
   );
 }
 
-function BrandMark({ size = 18 }: { size?: number }) {
-  // Minimal orrery: fixed sun + orbiting planet.
+/** Static geometric orrery emblem shared by shell and token gate. */
+export function BrandMark({ size = 18 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0 text-accent" aria-hidden>
-      <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-      <g className="brand-orbit origin-center" style={{ transformOrigin: "12px 12px" }}>
-        <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1" />
-        <circle cx="12" cy="4" r="1.6" fill="currentColor" fillOpacity="0.85" />
-      </g>
+    <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0 text-accent" aria-hidden="true">
+      <circle cx="12" cy="12" r="2.4" fill="currentColor" />
+      <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.25" />
+      <circle cx="12" cy="4" r="1.8" fill="currentColor" />
     </svg>
   );
 }
 
 function Brand() {
   return (
-    <span className="flex items-center gap-2.5">
+    <span className="flex min-w-0 items-center gap-2">
       <BrandMark />
-      <span className="flex flex-col leading-none">
-        <span className="text-base font-semibold tracking-tight text-text">Orrery</span>
-        <span className="mt-0.5 text-[0.65rem] font-medium tracking-wider text-text-faint uppercase">Fleet metrics</span>
-      </span>
+      <span className="truncate text-base font-medium text-text">Orrery</span>
     </span>
   );
 }
 
-function ThemeToggle() {
+function ThemeToggle({ collapsed = false }: { collapsed?: boolean }) {
   const { theme, toggleTheme } = useTheme();
+  const label = theme === "dark" ? "Light" : "Dark";
   return (
     <button
       type="button"
       onClick={toggleTheme}
-      className="rounded-md px-2 py-1 text-xs text-text-muted transition-colors hover:bg-surface-raised hover:text-text"
+      title={collapsed ? `Switch to ${label.toLowerCase()} theme` : undefined}
+      className={`inline-flex h-8 shrink-0 items-center justify-center rounded-md text-xs whitespace-nowrap text-text-muted transition-colors hover:bg-surface-hover hover:text-text [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${
+        collapsed ? "w-8 px-0" : "px-2 [@media(pointer:coarse)]:px-2.5"
+      }`}
       aria-label="Toggle theme"
     >
-      {theme === "dark" ? "Light" : "Dark"}
+      {collapsed ? (
+        theme === "dark" ? (
+          <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <circle cx="8" cy="8" r="3" />
+            <path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" strokeLinecap="round" />
+          </svg>
+        ) : (
+          <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7Z" strokeLinejoin="round" />
+          </svg>
+        )
+      ) : (
+        label
+      )}
     </button>
   );
 }
 
-function SignOutButton() {
-  const { signOut } = useAuth();
+function SignOutButton({ collapsed = false }: { collapsed?: boolean }) {
+  const { signOut, canSignOut } = useAuth();
   const { navigate } = useRouter();
+  if (!canSignOut) return null;
   return (
     <button
       type="button"
@@ -153,9 +166,19 @@ function SignOutButton() {
         signOut();
         navigate("/");
       }}
-      className="rounded-md px-2 py-1 text-xs whitespace-nowrap text-text-muted transition-colors hover:bg-surface-raised hover:text-text"
+      title={collapsed ? "Sign out" : undefined}
+      aria-label="Sign out"
+      className={`inline-flex h-8 shrink-0 items-center justify-center rounded-md text-xs whitespace-nowrap text-text-muted transition-colors hover:bg-surface-hover hover:text-text [@media(pointer:coarse)]:min-h-11 ${
+        collapsed ? "w-8 px-0 [@media(pointer:coarse)]:min-w-11" : "px-2 [@media(pointer:coarse)]:px-2.5"
+      }`}
     >
-      Sign out
+      {collapsed ? (
+        <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11l3-3-3-3M13.5 8H6" />
+        </svg>
+      ) : (
+        "Sign out"
+      )}
     </button>
   );
 }
@@ -165,13 +188,18 @@ function PrincipalBadge({ collapsed }: { collapsed?: boolean }) {
   if (!me || me.method === "anonymous") return null;
 
   const scope = me.fleets === null ? "all fleets" : me.fleets.join(", ");
+  const detail = `${me.name} - ${scope} (${me.method.replace("_", " ")})`;
 
   return (
-    <span
-      className="truncate text-[0.65rem] text-text-faint"
-      title={`${me.name} - ${scope} (${me.method.replace("_", " ")})`}
-    >
-      {collapsed ? me.name.slice(0, 2) : me.name}
+    <span className="truncate font-mono text-[0.6875rem] text-text-faint" title={detail}>
+      {collapsed ? (
+        <>
+          <span aria-hidden="true">{me.name.slice(0, 2)}</span>
+          <span className="sr-only">{detail}</span>
+        </>
+      ) : (
+        me.name
+      )}
     </span>
   );
 }
@@ -180,8 +208,8 @@ function MockBadge() {
   const { isMock } = useAuth();
   if (!isMock) return null;
   return (
-    <span className="rounded-md border border-accent/30 bg-accent-soft px-2 py-0.5 font-mono text-[0.65rem] font-medium tracking-wide text-accent">
-      MOCK
+    <span className="inline-flex shrink-0 items-center rounded-md border border-border-strong bg-surface-raised px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-text-muted">
+      Mock
     </span>
   );
 }
@@ -201,14 +229,17 @@ function NavLink({
   return (
     <Link
       href={item.href}
+      onMouseEnter={() => preloadRoute(item.href)}
+      onFocus={() => preloadRoute(item.href)}
       title={collapsed ? item.label : undefined}
       aria-label={collapsed ? item.label : undefined}
-      className={`relative flex items-center gap-2.5 rounded-md py-2 text-sm font-medium transition-colors ${
-        collapsed ? "justify-center px-0" : "px-3"
-      } ${active ? "nav-item-active bg-accent-soft text-accent" : "text-text-muted hover:bg-surface-raised hover:text-text"}`}
+      aria-current={active ? "page" : undefined}
+      className={`relative flex shrink-0 items-center gap-2 rounded-md py-2 text-sm font-medium whitespace-nowrap transition-colors [@media(pointer:coarse)]:min-h-11 ${
+        collapsed ? "justify-center px-0 [@media(pointer:coarse)]:min-w-11" : "px-3"
+      } ${active ? "bg-accent-soft text-accent-hover" : "text-text-muted hover:bg-surface-hover hover:text-text"}`}
     >
       {active && !collapsed && (
-        <span className="absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-full bg-accent" aria-hidden />
+        <span className="absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-full bg-accent" aria-hidden="true" />
       )}
       {showIcon && <NavIcon name={item.icon} />}
       {!collapsed && <span>{item.label}</span>}
@@ -228,17 +259,17 @@ export function Layout({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col lg:flex-row">
+    <div className="flex min-h-dvh flex-col lg:flex-row">
       <aside
-        className={`hidden shrink-0 border-border/80 bg-surface/80 backdrop-blur-sm transition-[width] duration-200 lg:flex lg:flex-col lg:border-r ${
-          collapsed ? "lg:w-[4.5rem]" : "lg:w-60"
+        className={`hidden shrink-0 border-border bg-rail transition-[width] duration-200 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col lg:self-start lg:overflow-x-hidden lg:overflow-y-auto lg:border-r ${
+          collapsed ? "lg:w-16" : "lg:w-60"
         }`}
       >
-        <div className={`flex border-b border-border/80 py-5 ${collapsed ? "justify-center px-2" : "px-5"}`}>
-          {collapsed ? <BrandMark size={22} /> : <Brand />}
+        <div className={`flex h-14 items-center border-b border-border ${collapsed ? "justify-center px-2" : "px-4"}`}>
+          {collapsed ? <BrandMark size={20} /> : <Brand />}
         </div>
 
-        <nav className="flex flex-1 flex-col gap-0.5 p-3">
+        <nav aria-label="Primary" className={`flex flex-1 flex-col gap-1 ${collapsed ? "p-2" : "p-3"}`}>
           {NAV_ITEMS.map((item) => (
             <NavLink key={item.href} item={item} route={route} collapsed={collapsed} showIcon />
           ))}
@@ -249,7 +280,7 @@ export function Layout({ children }: { children: ReactNode }) {
             title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             aria-expanded={!collapsed}
-            className={`mt-auto flex items-center gap-2.5 rounded-md py-2 text-sm font-medium text-text-faint transition-colors hover:bg-surface-raised hover:text-text ${
+            className={`mt-auto flex items-center gap-2 rounded-md py-2 text-sm font-medium text-text-faint transition-colors hover:bg-surface-hover hover:text-text [@media(pointer:coarse)]:min-h-11 ${
               collapsed ? "justify-center px-0" : "px-3"
             }`}
           >
@@ -259,40 +290,46 @@ export function Layout({ children }: { children: ReactNode }) {
         </nav>
 
         <div
-          className={`flex gap-1 border-t border-border/80 p-3 ${
-            collapsed ? "flex-col items-center" : "items-center justify-between"
+          className={`flex gap-2 border-t border-border ${
+            collapsed ? "flex-col items-center p-2" : "items-center justify-between p-3"
           }`}
         >
-          {!collapsed && (
-            <div className="flex min-w-0 flex-col">
+          {collapsed ? (
+            <PrincipalBadge collapsed />
+          ) : (
+            <div className="flex min-w-0 flex-col gap-1">
               <MockBadge />
               <PrincipalBadge />
             </div>
           )}
           <div className={`flex gap-1 ${collapsed ? "flex-col items-center" : "items-center"}`}>
-            <ThemeToggle />
-            <SignOutButton />
+            <ThemeToggle collapsed={collapsed} />
+            <SignOutButton collapsed={collapsed} />
           </div>
         </div>
       </aside>
 
-      <header className="flex flex-col gap-3 border-b border-border/80 bg-surface/80 px-4 py-3 backdrop-blur-sm lg:hidden">
-        <div className="flex items-center justify-between">
-          <Brand />
-          <div className="flex items-center gap-1">
+      <header className="mobile-header sticky top-0 z-30 flex flex-col gap-2 border-b border-border bg-rail pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-2 pl-[max(1rem,env(safe-area-inset-left))] lg:hidden">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Brand />
             <MockBadge />
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
             <ThemeToggle />
             <SignOutButton />
           </div>
         </div>
-        <nav className="flex gap-1 overflow-x-auto pb-0.5">
+        <nav aria-label="Primary" className="-mx-1 -my-1 flex gap-1 overflow-x-auto px-1 py-1">
           {NAV_ITEMS.map((item) => (
             <NavLink key={item.href} item={item} route={route} />
           ))}
         </nav>
       </header>
 
-      <main className="min-w-0 flex-1 overflow-x-hidden px-4 py-5 lg:px-8 lg:py-7">{children}</main>
+      <main className="min-w-0 flex-1 overflow-x-clip pt-5 pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1.25rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] lg:px-8 lg:py-7">
+        <div className="mx-auto w-full max-w-[1520px]">{children}</div>
+      </main>
     </div>
   );
 }
