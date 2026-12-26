@@ -65,10 +65,14 @@ tasks:
       # when no build has been copied in.
       - find {{.WEBUI}} -mindepth 1 ! -name .gitkeep -delete
       - cp -R dashboard/dist/. {{.WEBUI}}/
+      - rm -f {{.WEBUI}}/_headers
     sources:
       - dashboard/src/**/*
+      - dashboard/public/**/*
       - dashboard/index.html
       - dashboard/package.json
+      - dashboard/pnpm-lock.yaml
+      - dashboard/tsconfig*.json
       - dashboard/vite.config.ts
     generates:
       - "{{.WEBUI}}/index.html"

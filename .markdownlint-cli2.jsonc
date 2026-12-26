@@ -6,6 +6,15 @@
   "ignores": [
     "CHANGELOG.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
+    // Local agent/skill files
+    ".agents/**",
+    ".claude/**",
+    ".codex/**",
+    ".cursor/**",
+    ".gemini/**",
+    ".vibe/**",
+    "CLAUDE.md",
+    "AGENTS.md",
   ],
 
   "config": {

@@ -1,31 +1,35 @@
 @import "tailwindcss";
 
-/* Dark is the default look; `.light` on <html> switches the palette.
-   Tailwind's `dark:` variant is driven off the same class so both directions
-   ("dark by default" and "explicit light toggle") work with one mechanism. */
+/* Dark is default; `.light` on <html> switches palette. */
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 
-  /* Original Orrery palette (kept after shell redesign). */
+  --color-rail: #090c12;
   --color-bg: #0b0e14;
   --color-surface: #11151f;
   --color-surface-raised: #161b28;
+  --color-surface-hover: #1c2233;
   --color-border: #232a3b;
+  --color-border-strong: #323c54;
   --color-text: #e6e9f2;
   --color-text-muted: #8892a8;
-  --color-text-faint: #5c6580;
+  --color-text-faint: #858fa8;
 
   --color-accent: #7c6cf0;
   --color-accent-hover: #9384f5;
   --color-accent-soft: #7c6cf026;
+  --color-accent-ink: #ffffff;
+
+  --color-primary: #6c5ce7;
+  --color-primary-ink: #ffffff;
 
   --color-up: #34d399;
   --color-stale: #f5b64d;
-  --color-down: #f2545b;
-  --color-off: #5b6472;
+  --color-down: #f77479;
+  --color-off: #949eb0;
 
   --color-uplink: #7c6cf0;
   --color-downlink: #2dd4c8;
@@ -40,71 +44,113 @@
   --color-series-8: #e0a56d;
 }
 
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.24);
+}
+
 :root:not(.light) {
   color-scheme: dark;
 }
 
 :root.light {
   color-scheme: light;
+  --color-rail: #eaecf3;
   --color-bg: #f5f6fa;
   --color-surface: #ffffff;
   --color-surface-raised: #f0f1f6;
+  --color-surface-hover: #e6e8f0;
   --color-border: #e2e4ec;
+  --color-border-strong: #c8cddb;
   --color-text: #171a24;
   --color-text-muted: #5b6478;
-  --color-text-faint: #8891a5;
+  --color-text-faint: #5f687c;
 
   --color-accent: #6857e8;
   --color-accent-hover: #5646d6;
   --color-accent-soft: #6857e81a;
+  --color-accent-ink: #ffffff;
 
-  --color-up: #109868;
-  --color-stale: #b3790a;
-  --color-down: #d8353d;
-  --color-off: #8a93a3;
+  --color-primary: #6857e8;
+  --color-primary-ink: #ffffff;
+
+  --color-up: #0b6644;
+  --color-stale: #7a4a04;
+  --color-down: #a81f26;
+  --color-off: #565f70;
 
   --color-uplink: #6857e8;
-  --color-downlink: #0d9c90;
+  --color-downlink: #0d7a71;
+
+  --color-series-1: #6857e8;
+  --color-series-2: #0d7a71;
+  --color-series-3: #9f5f05;
+  --color-series-4: #c02b32;
+  --color-series-5: #2563eb;
+  --color-series-6: #9333ea;
+  --color-series-7: #3f8a1e;
+  --color-series-8: #b45309;
+
+  --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.08);
 }
 
-html,
-body,
-#root {
-  height: 100%;
+@layer base {
+  html,
+  body {
+    height: 100%;
+    overflow-x: clip;
+  }
+
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    scrollbar-color: var(--color-border-strong) transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  button,
+  a,
+  select {
+    touch-action: manipulation;
+  }
 }
 
-body {
-  background-color: var(--color-bg);
-  color: var(--color-text);
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
+/* Prevent iOS Safari auto-zoom on form focus. */
+@media (max-width: 1023px), (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
-/* Soft dome wash — kept quiet so the palette doesn’t read neon. */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background: radial-gradient(
-    ellipse 80% 45% at 50% -15%,
-    color-mix(in srgb, var(--color-accent) 7%, transparent),
-    transparent 55%
-  );
+@media (max-width: 1023px) {
+  html {
+    scroll-padding-top: calc(8.5rem + env(safe-area-inset-top));
+  }
 }
 
-:root.light body::before {
-  background: radial-gradient(
-    ellipse 70% 40% at 50% 0%,
-    color-mix(in srgb, var(--color-accent) 5%, transparent),
-    transparent 50%
-  );
-}
+@media (orientation: landscape) and (max-height: 500px) {
+  .mobile-header {
+    position: static;
+  }
 
-#root {
-  position: relative;
-  z-index: 1;
+  html {
+    scroll-padding-top: 0;
+  }
 }
 
 .tabular-nums {
@@ -113,19 +159,24 @@ body::before {
 }
 
 .micro-label {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
   color: var(--color-text-faint);
 }
 
 .page-title {
   font-size: 1.5rem;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
   color: var(--color-text);
+}
+
+@media (min-width: 640px) {
+  .page-title {
+    font-size: 1.75rem;
+  }
 }
 
 @keyframes pulse-skeleton {
@@ -144,34 +195,25 @@ body::before {
   border-radius: 0.375rem;
 }
 
-@keyframes orbit-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.brand-orbit {
-  animation: orbit-spin 18s linear infinite;
-}
-
-@keyframes nav-in {
-  from {
-    opacity: 0;
-    transform: translateX(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-.nav-item-active {
-  animation: nav-in 160ms ease-out;
-}
-
 .uplot {
   font-family: var(--font-mono);
+}
+
+.u-cursor-x {
+  border-right: 1px solid var(--color-border-strong);
+}
+
+.u-cursor-pt {
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

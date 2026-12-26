@@ -1,6 +1,6 @@
 // Fetch wrapper for the Orrery HTTP API. Base URL + Bearer token come from
-// localStorage (set via the Settings page / token gate). Errors are parsed
-// per the API contract: {"error":{"code":"...","message":"..."}}.
+// localStorage (set via Settings / token gate). Errors follow the API
+// contract: {"error":{"code":"...","message":"..."}}.
 
 import type {
   Me,
@@ -22,45 +22,114 @@ export const STORAGE_KEYS = {
   token: "orrery.token",
   apiBase: "orrery.apiBase",
   theme: "orrery.theme",
+  fleets: "orrery.fleets",
+  seen: "orrery.seen",
 } as const;
 
+type UnauthorizedListener = () => void;
+
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+const memoryStore = new Map<string, string | null>();
+
+export function safeGetItem(key: string): string | null {
+  if (memoryStore.has(key)) return memoryStore.get(key) ?? null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function safeSetItem(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+    memoryStore.delete(key);
+  } catch {
+    memoryStore.set(key, value);
+  }
+}
+
+export function safeRemoveItem(key: string): void {
+  try {
+    localStorage.removeItem(key);
+    memoryStore.delete(key);
+  } catch {
+    memoryStore.set(key, null);
+  }
+}
+
+export function isValidApiBase(apiBase: string): boolean {
+  const trimmed = apiBase.trim();
+  if (trimmed === "") return true;
+  if (trimmed.includes("?") || trimmed.includes("#")) return false;
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return false;
+    try {
+      return new URL(trimmed, "http://localhost").origin === "http://localhost";
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !parsed.hash &&
+      !parsed.search &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function getStoredToken(): string {
-  return localStorage.getItem(STORAGE_KEYS.token) ?? "";
+  return safeGetItem(STORAGE_KEYS.token) ?? "";
 }
 
 export function getStoredApiBase(): string {
-  return localStorage.getItem(STORAGE_KEYS.apiBase) ?? "";
+  return safeGetItem(STORAGE_KEYS.apiBase) ?? "";
 }
 
 export function setStoredCredentials(token: string, apiBase: string): void {
-  localStorage.setItem(STORAGE_KEYS.token, token);
-  localStorage.setItem(STORAGE_KEYS.apiBase, apiBase);
+  safeSetItem(STORAGE_KEYS.token, token);
+  safeSetItem(STORAGE_KEYS.apiBase, apiBase);
 }
 
 export function clearStoredCredentials(): void {
-  localStorage.removeItem(STORAGE_KEYS.token);
-  localStorage.removeItem(STORAGE_KEYS.apiBase);
+  safeRemoveItem(STORAGE_KEYS.token);
+  safeRemoveItem(STORAGE_KEYS.apiBase);
+  safeRemoveItem(STORAGE_KEYS.fleets);
 }
 
 export function isMockToken(token: string): boolean {
   return token === "mock";
 }
 
-/** True when the app should run entirely against the in-memory mock backend. */
+/** True when app runs entirely against in-memory mock backend. */
 export function mockModeEnabled(): boolean {
   return import.meta.env.VITE_MOCK === "1" || isMockToken(getStoredToken());
 }
 
-/** Interface implemented by both the real fetch-based client and api/mock.ts. */
+/** Interface implemented by both fetch-based client and api/mock.ts. */
 export interface OrreryClient {
-  getMe(): Promise<Me>;
-  getOverview(range: Range): Promise<Overview>;
-  getNodes(): Promise<NodeRow[]>;
-  getNode(node: NodeKey, range: Range): Promise<NodeDetail>;
-  getSeries(query: SeriesQuery): Promise<SeriesResponse>;
-  getUsers(range: Range, seen: SeenWindow, fleet?: string): Promise<UserRow[]>;
-  getUser(email: string, range: Range, seen: SeenWindow): Promise<UserDetail>;
-  getOnline(): Promise<OnlineNodeUsers[]>;
+  getMe(signal?: AbortSignal): Promise<Me>;
+  getOverview(range: Range, signal?: AbortSignal): Promise<Overview>;
+  getNodes(signal?: AbortSignal): Promise<NodeRow[]>;
+  getNode(node: NodeKey, range: Range, signal?: AbortSignal): Promise<NodeDetail>;
+  getSeries(query: SeriesQuery, signal?: AbortSignal): Promise<SeriesResponse>;
+  getUsers(range: Range, seen: SeenWindow, fleet?: string, signal?: AbortSignal): Promise<UserRow[]>;
+  getUser(email: string, range: Range, seen: SeenWindow, signal?: AbortSignal): Promise<UserDetail>;
+  getOnline(signal?: AbortSignal): Promise<OnlineNodeUsers[]>;
 }
 
 function buildQuery(params: Record<string, string | number | boolean | undefined>): string {
@@ -73,8 +142,16 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
   return qs ? `?${qs}` : "";
 }
 
-async function request<T>(path: string): Promise<T> {
-  const base = getStoredApiBase().replace(/\/+$/, "");
+async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const rawBase = getStoredApiBase().trim();
+  if (!isValidApiBase(rawBase)) {
+    throw new ApiRequestError(
+      "invalid_api_base",
+      "API base URL must be empty, a relative path, http://, or https://",
+      0,
+    );
+  }
+  const base = rawBase.replace(/\/+$/, "");
   const token = getStoredToken();
   const url = `${base}${path}`;
 
@@ -82,10 +159,12 @@ async function request<T>(path: string): Promise<T> {
   try {
     res = await fetch(url, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
-      // Carries the Cloudflare Access cookie when Access fronts the origin.
+      // Carries Cloudflare Access cookie when Access fronts origin.
       credentials: "include",
+      signal,
     });
   } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiRequestError(
       "network_error",
       err instanceof Error ? err.message : "network request failed",
@@ -103,44 +182,54 @@ async function request<T>(path: string): Promise<T> {
         message = body.error.message ?? message;
       }
     } catch {
-      // response body wasn't JSON; keep the generic message
+      // response body wasn't JSON; keep generic message
+    }
+    if (res.status === 401 && path !== "/api/me") {
+      for (const listener of unauthorizedListeners) {
+        listener();
+      }
     }
     throw new ApiRequestError(code, message, res.status);
   }
 
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiRequestError("invalid_response", "Invalid response from API", 0);
+  }
 }
 
 /** Real HTTP implementation of {@link OrreryClient}. */
 export const httpClient: OrreryClient = {
-  getMe() {
-    return request(`/api/me`);
+  getMe(signal) {
+    return request(`/api/me`, signal);
   },
-  getOverview(range) {
-    return request(`/api/overview${buildQuery({ range })}`);
+  getOverview(range, signal) {
+    return request(`/api/overview${buildQuery({ range })}`, signal);
   },
-  getNodes() {
-    return request(`/api/nodes`);
+  getNodes(signal) {
+    return request(`/api/nodes`, signal);
   },
-  getNode(node, range) {
-    // Node keys are "<fleet>/<id>" and the server routes them as two path
-    // segments - encode each segment, keep the slash literal.
+  getNode(node, range, signal) {
+    // Node keys are "<fleet>/<id>" routed as two path segments; keep slash literal.
     const path = node.split("/").map(encodeURIComponent).join("/");
-    return request(`/api/nodes/${path}${buildQuery({ range })}`);
+    return request(`/api/nodes/${path}${buildQuery({ range })}`, signal);
   },
-  getSeries(query) {
+  getSeries(query, signal) {
     const { from, to, step, kind, node, fleet, type, entity, dir, agg } = query;
     return request(
       `/api/series${buildQuery({ from, to, step, kind, node, fleet, type, entity, dir, agg })}`,
+      signal,
     );
   },
-  getUsers(range, seen, fleet) {
-    return request(`/api/users${buildQuery({ range, seen, fleet })}`);
+  getUsers(range, seen, fleet, signal) {
+    return request(`/api/users${buildQuery({ range, seen, fleet })}`, signal);
   },
-  getUser(email, range, seen) {
-    return request(`/api/users/${encodeURIComponent(email)}${buildQuery({ range, seen })}`);
+  getUser(email, range, seen, signal) {
+    return request(`/api/users/${encodeURIComponent(email)}${buildQuery({ range, seen })}`, signal);
   },
-  getOnline() {
-    return request(`/api/online`);
+  getOnline(signal) {
+    return request(`/api/online`, signal);
   },
 };

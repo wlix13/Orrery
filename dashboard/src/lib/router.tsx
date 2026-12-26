@@ -1,10 +1,6 @@
-// Minimal history-based router for the 6 dashboard routes. No react-router:
-// this app has a fixed, tiny route table, so a ~50-line matcher + the
-// History API is all that's needed.
-//
-// Edge case: node keys are `fleet/id` (contain a slash), so /nodes/:key
-// can't be a single path segment. We encode fleet and id separately when
-// building links and rejoin the trailing segments when parsing.
+// Minimal history-based router for the 6 dashboard routes.
+// Node keys are `fleet/id` (contain a slash), so fleet and id are encoded
+// separately in links and rejoined on parse.
 
 import {
   createContext,
@@ -28,8 +24,16 @@ export type Route =
   | { name: "settings" }
   | { name: "notFound"; path: string };
 
+function safeDecodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 function parsePath(pathname: string): Route {
-  const segments = pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  const segments = pathname.split("/").filter(Boolean).map(safeDecodeSegment);
 
   if (segments.length === 0) return { name: "overview" };
 
@@ -48,7 +52,6 @@ function parsePath(pathname: string): Route {
 }
 
 export function nodeHref(node: string): string {
-  // node is `fleet/id`; encode each part, keep the separating slash literal.
   if (!node) return "/nodes";
   return `/nodes/${node.split("/").map(encodeURIComponent).join("/")}`;
 }
@@ -89,6 +92,12 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const navigate = useCallback((path: string) => {
+    if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) return;
+    try {
+      if (new URL(path, "http://localhost").origin !== "http://localhost") return;
+    } catch {
+      return;
+    }
     const current = window.location.pathname + window.location.search;
     if (path !== current) {
       window.history.pushState(null, "", path);
@@ -98,7 +107,7 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const route = useMemo(() => parsePath(loc.pathname), [loc.pathname]);
-  const value = useMemo(
+  const value = useMemo<RouterState>(
     () => ({ route, pathname: loc.pathname, search: loc.search, navigate }),
     [route, loc.pathname, loc.search, navigate],
   );
@@ -125,7 +134,7 @@ export function Link({
   const handleClick = (e: MouseEvent<HTMLAnchorElement>) => {
     onClick?.(e);
     if (e.defaultPrevented) return;
-    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // let modified clicks behave natively
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     navigate(href);
   };

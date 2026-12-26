@@ -139,7 +139,7 @@ export interface SeriesLine {
   node?: NodeKey;
   entity?: string;
   dir?: Direction;
-  points: number[]; // dense, aligned to from + i*step; null gaps encoded as 0 by server? see lib/format
+  points: number[]; // dense, aligned to from + i*step
 }
 
 export interface SeriesResponse {
