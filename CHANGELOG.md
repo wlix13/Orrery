@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/wlix13/Orrery/compare/v0.4.1...v0.4.2) (2026-12-26)
+
+
+### Features
+
+* **dashboard:** polish UI, mobile PWA ergonomics, and edge performance ([3e296a1](https://github.com/wlix13/Orrery/commit/3e296a1fcb48a03b2c53de3e4981e5fc91f0caa3))
+
 ## [0.4.1](https://github.com/wlix13/Orrery/compare/v0.4.0...v0.4.1) (2026-12-21)
 
 
